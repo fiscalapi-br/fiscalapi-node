@@ -917,3 +917,175 @@ export interface ReenvioWebhookNfse {
 export interface AvisoWebhookNfse extends NotaNfse {
   evento: EventoWebhookNfse;
 }
+
+// ------------------------------------------------------------ CAR e ONR
+
+/** Geometria GeoJSON (EPSG:4326). */
+export type GeoJsonGeometria = Record<string, unknown>;
+
+/** Campos comuns das respostas de CAR e ONR. */
+export interface EnvelopeGeo {
+  request_id: string;
+  consultado_em: string;
+  source_status: SourceStatus;
+}
+
+export interface CarImovel {
+  codigo: string;
+  status?: string | null;
+  condicao?: string | null;
+  tipo?: string | null;
+  area_ha?: number | null;
+  modulos_fiscais?: number | null;
+  uf?: string | null;
+  municipio?: string | null;
+  cod_municipio_ibge?: string | null;
+  data_cadastro?: string | null;
+  /** `null` com `geometriaSaida: 'nenhuma'` (exceto na busca por polígono). */
+  vertices?: number | null;
+  geometria?: GeoJsonGeometria | null;
+  /** `true` no CAR de referência do entorno por código. */
+  referencia?: boolean;
+}
+
+export interface CarImovelResponse extends EnvelopeGeo {
+  cached: boolean;
+  /** `null` quando a fonte está fora: confira `source_status` antes de tratar como "não encontrado". */
+  encontrado: boolean | null;
+  imovel?: CarImovel | null;
+}
+
+export interface CarEntornoResponse extends EnvelopeGeo {
+  /** `null` quando a fonte está fora. */
+  encontrado: boolean | null;
+  recorte?: number[] | null;
+  pagina: number;
+  tem_mais: boolean;
+  imoveis: CarImovel[];
+}
+
+export interface RestricaoCar {
+  descricao: string;
+  data?: string | null;
+}
+
+/** Áreas declaradas, em hectares; cada campo pode vir `null`. */
+export type AreasDemonstrativoCar = Record<string, number | string | null>;
+
+export interface DemonstrativoCar {
+  codigo: string;
+  status?: string | null;
+  condicao?: string | null;
+  data_registro?: string | null;
+  data_retificacao?: string | null;
+  data_analise?: string | null;
+  houve_retificacao?: boolean | null;
+  aderiu_pra?: boolean | null;
+  condicao_pra?: string | null;
+  modulos_fiscais?: number | null;
+  area_ha?: number | null;
+  centroide?: Record<string, number> | null;
+  municipio?: string | null;
+  uf?: string | null;
+  areas: AreasDemonstrativoCar;
+  restricoes: RestricaoCar[];
+  tem_ti?: boolean | null;
+  tem_tq?: boolean | null;
+}
+
+export interface DemonstrativoCarResponse extends EnvelopeGeo {
+  cached: boolean;
+  encontrado: boolean | null;
+  demonstrativo?: DemonstrativoCar | null;
+}
+
+export interface MatriculaCandidata {
+  matricula: string;
+  cns?: string | null;
+  cartorio?: string | null;
+  cnm?: string | null;
+  origem: 'registro' | 'sigef';
+  tipo: 'vinculada_no_registro' | 'sobreposicao_registral';
+  fracao_do_car: number;
+  fracao_da_matricula: number;
+  parcela_sigef?: string | null;
+}
+
+export interface MatriculasCarResponse extends EnvelopeGeo {
+  cached: boolean;
+  codigo_car: string;
+  encontrado: boolean | null;
+  vinculadas: MatriculaCandidata[];
+  /** Sobreposição registral não é a matrícula declarada no CAR (essa só consta no recibo). */
+  sobreposicao: MatriculaCandidata[];
+  sobreposicao_truncada: boolean;
+  aviso: string;
+}
+
+export interface MatriculaDeclarada {
+  numero: string;
+  numero_normalizado: string;
+  data?: string | null;
+  livro?: string | null;
+  folha?: string | null;
+  municipio_cartorio?: string | null;
+}
+
+export interface ConferenciaRecibo {
+  car_na_base?: boolean | null;
+  area_confere?: boolean | null;
+  status_na_base?: string | null;
+}
+
+export interface ReciboCarResponse extends EnvelopeGeo {
+  codigo_car: string;
+  nome_imovel?: string | null;
+  municipio?: string | null;
+  uf?: string | null;
+  area_ha?: number | null;
+  modulos_fiscais?: number | null;
+  data_cadastro?: string | null;
+  matriculas: MatriculaDeclarada[];
+  conferencia: ConferenciaRecibo;
+}
+
+export interface ImovelOnr {
+  matricula?: string | null;
+  cns?: string | null;
+  cnm?: string | null;
+  cartorio?: string | null;
+  municipio?: string | null;
+  nome_imovel?: string | null;
+  situacao?: string | null;
+  area_ha?: number | null;
+  perimetro_m?: number | null;
+  origem: 'registro' | 'sigef';
+  parcela_sigef?: string | null;
+  geometria?: GeoJsonGeometria | null;
+  precisao_geometria: 'completa' | 'aproximada_10m';
+}
+
+export interface OnrImoveisResponse extends EnvelopeGeo {
+  cached: boolean;
+  total: number;
+  imoveis: ImovelOnr[];
+}
+
+export interface OnrEntornoResponse extends EnvelopeGeo {
+  total: number;
+  truncado: boolean;
+  imoveis: ImovelOnr[];
+}
+
+export interface CircunscricaoOnr {
+  cns: string;
+  cartorio: string;
+  uf?: string | null;
+  comarca?: string | null;
+  abrangencia?: string | null;
+  exata: boolean;
+}
+
+export interface CircunscricaoResponse extends EnvelopeGeo {
+  circunscricoes: CircunscricaoOnr[];
+}
