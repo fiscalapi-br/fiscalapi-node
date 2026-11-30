@@ -69,6 +69,15 @@ const { FiscalAPI } = require('fiscalapi-br');
 | `listarChavesMonitorNfe({ status?, ativo?, alteradoDesde?, cursor?, limite? })` / `iterarChavesMonitorNfe(...)` | `GET /api/monitor-nfe/chaves` | Chaves monitoradas (uma página / todas) |
 | `consultarChaveMonitorNfe({ chave })` | `GET /api/monitor-nfe/chaves/{chave}` | Situação, eventos e entregas que falharam |
 | `cadastrarWebhookMonitorNfe({ url })`, `consultarWebhookMonitorNfe()`, `removerWebhookMonitorNfe()`, `rotacionarSegredoWebhookMonitorNfe()`, `testarWebhookMonitorNfe()` | `/api/monitor-nfe/webhook` | Webhook dos avisos |
+| `consultarCarImovel({ codigo, forceFresh? })` | `GET /api/consultar-car-imovel` | Imóvel no CAR (Cadastro Ambiental Rural) com o polígono |
+| `consultarCarEntorno({ codigo \| lat + lng \| bbox, raioM?, limite?, pagina?, geometriaSaida? })` | `GET /api/consultar-car-entorno` | Imóveis do CAR numa área |
+| `consultarCarEntornoPorGeometria({ geometria, bufferM?, limite?, pagina?, geometriaSaida? })` | `POST /api/consultar-car-entorno` | Imóveis do CAR que cruzam um polígono GeoJSON |
+| `consultarCarDemonstrativo({ codigo, forceFresh? })` | `GET /api/consultar-car-demonstrativo` | Demonstrativo do CAR (áreas, situação, restrições) |
+| `consultarCarMatriculas({ codigo, forceFresh? })` | `GET /api/consultar-car-matriculas` | Matrículas vinculadas e de sobreposição de um CAR |
+| `lerReciboCar(pdf)` | `POST /api/ler-recibo-car` | Dados do recibo de inscrição do CAR (PDF até 5 MB) |
+| `consultarOnrImovel({ tipo, valor \| cns + matricula })` | `GET /api/consultar-onr-imovel` | Imóvel no ONR (Registro de Imóveis) por identificador |
+| `consultarOnrEntorno({ lat + lng \| bbox, raioM?, camadas?, geometriaPrecisa? })` | `GET /api/consultar-onr-entorno` | Imóveis do ONR numa área |
+| `consultarOnrCircunscricao({ lat, lng })` | `GET /api/consultar-onr-circunscricao` | Cartório responsável por um ponto |
 | `criarEmpresaNfse(empresa)`, `listarEmpresasNfse()`, `obterEmpresaNfse({ empresaId })`, `atualizarEmpresaNfse({ empresaId, mudancas })` | `/api/nfse/empresas` | Empresas emissoras de NFS-e |
 | `enviarCertificadoNfse({ certificado, senha })` / `excluirCertificadoNfse({ raiz })` | `PUT /api/nfse/certificados` / `DELETE /api/nfse/certificados/{raiz}` | Certificado A1 da empresa (multipart) |
 | `emitirNfse(nota, { idempotencyKey? })` | `POST /api/nfse/notas` | Emite NFS-e (assíncrono, `202`) |
@@ -185,6 +194,32 @@ if (cte.status === 'ok' && cte.xml) {
 ```
 
 Aceita CT-e (modelo 57), CT-e OS (67) e GTV-e (64). O certificado A1 precisa ser de um participante do documento (emitente, tomador, remetente, destinatário, expedidor ou recebedor) e **não é armazenado** pela API. Só há cobrança quando o XML é devolvido.
+
+### CAR e ONR
+
+```ts
+import { readFileSync } from 'node:fs';
+
+const car = await api.consultarCarImovel({ codigo: 'SC-4200705-AB12AB12AB12AB12AB12AB12AB12AB12' });
+if (car.source_status.status === 'error') {
+  // fonte fora: encontrado vem null e a consulta não é cobrada
+} else if (car.encontrado) {
+  console.log(car.imovel?.area_ha, car.imovel?.municipio);
+}
+
+// Entorno de um ponto, sem os polígonos
+const entorno = await api.consultarCarEntorno({
+  lat: -27.7116, lng: -49.3634, raioM: 1000, geometriaSaida: 'nenhuma',
+});
+
+// ONR por cartório e matrícula
+const onr = await api.consultarOnrImovel({ tipo: 'cns-matricula', cns: '000000', matricula: '12345' });
+
+// Recibo de inscrição (PDF cru, até 5 MB)
+const recibo = await api.lerReciboCar(readFileSync('recibo.pdf'));
+```
+
+`encontrado` é `null` quando a fonte está fora: confira `source_status` antes de tratar como "não encontrado". Cada chamada respondida cobra 1 consulta. Nas rotas de CAR e ONR o SDK repete no máximo uma vez, só em `503` (respeitando `Retry-After`); o demonstrativo não repete em erro `5xx`, e o `429` de teto diário (`LIMITE_DIARIO_*`) ou de consultas simultâneas (`CONSULTAS_SIMULTANEAS`) nunca é repetido. O recibo que passa de 5 MB ou não começa com `%PDF-` é recusado antes do envio.
 
 ### Monitor de NF-e por chave
 

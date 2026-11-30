@@ -4,9 +4,13 @@ export {
   DEFAULT_MAX_RETRIES,
   DEFAULT_TIMEOUT_MS,
   MONITOR_NFE_MAX_LOTE,
+  RECIBO_CAR_MAX_BYTES,
 } from './client.js';
 export type {
   Certificado,
+  ConsultarEntornoCarParams,
+  GeometriaSaida,
+  TipoBuscaOnr,
   Documento,
   DocumentoIE,
   FiscalAPIOptions,

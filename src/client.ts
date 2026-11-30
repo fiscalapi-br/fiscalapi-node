@@ -9,6 +9,15 @@ import {
 } from './errors.js';
 import type {
   AmbienteNfse,
+  CarEntornoResponse,
+  CarImovelResponse,
+  CircunscricaoResponse,
+  DemonstrativoCarResponse,
+  GeoJsonGeometria,
+  MatriculasCarResponse,
+  OnrEntornoResponse,
+  OnrImoveisResponse,
+  ReciboCarResponse,
   CertificadoNfse,
   EmpresaNfse,
   EmpresaNfseIn,
@@ -62,6 +71,13 @@ const RETRYABLE_IDEMPOTENT = new Set([500, 502, 503, 504]);
 const MAX_BACKOFF_MS = 30_000;
 const MAX_RETRY_AFTER_MS = 60_000;
 
+/** Recibo do CAR: tamanho máximo aceito pela API. */
+export const RECIBO_CAR_MAX_BYTES = 5 * 1024 * 1024;
+/** Uma nova tentativa, no máximo, nas rotas de CAR e ONR (cada resposta cobra). */
+const GEO_MAX_RETRIES = 1;
+/** 429 que repetir não resolve: teto diário e limite de consultas simultâneas. */
+const GEO_SEM_RETRY_429 = /^(LIMITE_DIARIO_|CONSULTAS_SIMULTANEAS$)/;
+
 export interface FiscalAPIOptions {
   /** Chave de API. Se omitida, lê `FISCALAPI_API_KEY` do ambiente (Node). */
   apiKey?: string;
@@ -96,6 +112,15 @@ interface RequestOptions {
   query?: Record<string, QueryValue>;
   body?: Record<string, unknown>;
   form?: FormData;
+  /** Corpo binário cru, enviado com `rawContentType` (ex.: PDF do recibo). */
+  raw?: Uint8Array;
+  rawContentType?: string;
+  /**
+   * Rota de CAR/ONR: no máximo 1 nova tentativa, só em 503 (respeitando `Retry-After`);
+   * `demonstrativo` não repete 5xx. Nenhuma repete falha de rede. 429 de teto diário ou
+   * de consultas simultâneas nunca é repetido.
+   */
+  geo?: 'padrao' | 'demonstrativo';
   headers?: Record<string, string>;
   /** Devolve os bytes da resposta (XML, PDF) em vez do JSON. */
   binary?: boolean;
@@ -140,6 +165,39 @@ export interface ListarChavesMonitorNfeParams {
   cursor?: string;
   /** Itens por página, de 1 a 1.000 (padrão do servidor: 100). */
   limite?: number;
+}
+
+const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
+
+export type GeometriaSaida = 'completa' | 'nenhuma';
+
+export type TipoBuscaOnr =
+  | 'cnm'
+  | 'sigef-certificacao'
+  | 'snci-certificacao'
+  | 'ccir'
+  | 'rip'
+  | 'sncr'
+  | 'nome-imovel'
+  | 'car'
+  | 'cns-matricula';
+
+/** Entorno do CAR: um modo de busca só (`codigo`, `lat` + `lng` ou `bbox`). */
+export interface ConsultarEntornoCarParams {
+  /** Código do CAR de referência; o próprio CAR volta com `referencia: true`. */
+  codigo?: string;
+  lat?: number;
+  lng?: number;
+  /** Metros: 0 a 5.000 com `codigo`, 1 a 5.000 com `lat` e `lng` (padrão 500). */
+  raioM?: number;
+  /** `minx,miny,maxx,maxy` em graus. */
+  bbox?: string;
+  /** Imóveis por página, de 1 a 1.000 (padrão do servidor: 200). */
+  limite?: number;
+  /** Página, de 1 a 50. */
+  pagina?: number;
+  /** `nenhuma` omite os polígonos. */
+  geometriaSaida?: GeometriaSaida;
 }
 
 export class FiscalAPI {
@@ -710,6 +768,144 @@ export class FiscalAPI {
     return this.get('/api/consultar-cnir', umDocumento(params, ['cpf', 'cnpj']));
   }
 
+  // ------------------------------------------------------- CAR e ONR
+
+  /** Imóvel no CAR pelo código de inscrição (`GET /api/consultar-car-imovel`). */
+  consultarCarImovel(params: { codigo: string; forceFresh?: boolean }): Promise<CarImovelResponse> {
+    return this.geoGet('/api/consultar-car-imovel', {
+      codigo: codigoCar(params.codigo),
+      force_fresh: params.forceFresh || undefined,
+    });
+  }
+
+  /**
+   * Imóveis do CAR numa área (`GET /api/consultar-car-entorno`). Um modo de busca só:
+   * `codigo` (+ `raioM`), `lat` + `lng` (+ `raioM`) ou `bbox`.
+   */
+  consultarCarEntorno(params: ConsultarEntornoCarParams): Promise<CarEntornoResponse> {
+    return this.geoGet('/api/consultar-car-entorno', {
+      codigo: params.codigo?.trim() ? codigoCar(params.codigo) : undefined,
+      ...areaGeo(params),
+      limite: params.limite,
+      pagina: params.pagina,
+      geometria_saida: params.geometriaSaida,
+    });
+  }
+
+  /**
+   * Imóveis do CAR que cruzam um polígono GeoJSON (`POST /api/consultar-car-entorno`).
+   * O corpo é o campo `geometria`; `bufferM` alarga o polígono (0 a 5.000 m).
+   */
+  consultarCarEntornoPorGeometria(params: {
+    geometria: GeoJsonGeometria;
+    bufferM?: number;
+    limite?: number;
+    pagina?: number;
+    geometriaSaida?: GeometriaSaida;
+  }): Promise<CarEntornoResponse> {
+    if (!params.geometria || typeof params.geometria !== 'object') {
+      throw new Error('Informe a geometria (GeoJSON Polygon ou MultiPolygon).');
+    }
+    const corpo: Record<string, unknown> = { geometria: params.geometria };
+    if (params.bufferM !== undefined) corpo.buffer_m = params.bufferM;
+    if (params.limite !== undefined) corpo.limite = params.limite;
+    if (params.pagina !== undefined) corpo.pagina = params.pagina;
+    if (params.geometriaSaida !== undefined) corpo.geometria_saida = params.geometriaSaida;
+    return this.send('POST', '/api/consultar-car-entorno', { body: corpo, geo: 'padrao' });
+  }
+
+  /**
+   * Demonstrativo do CAR (`GET /api/consultar-car-demonstrativo`). Em erro 5xx não há nova
+   * tentativa automática: cada resposta cobra.
+   */
+  consultarCarDemonstrativo(params: {
+    codigo: string;
+    forceFresh?: boolean;
+  }): Promise<DemonstrativoCarResponse> {
+    return this.send('GET', '/api/consultar-car-demonstrativo', {
+      query: { codigo: codigoCar(params.codigo), force_fresh: params.forceFresh || undefined },
+      geo: 'demonstrativo',
+    });
+  }
+
+  /** Matrículas ligadas a um CAR (`GET /api/consultar-car-matriculas`). */
+  consultarCarMatriculas(params: { codigo: string; forceFresh?: boolean }): Promise<MatriculasCarResponse> {
+    return this.geoGet('/api/consultar-car-matriculas', {
+      codigo: codigoCar(params.codigo),
+      force_fresh: params.forceFresh || undefined,
+    });
+  }
+
+  /**
+   * Lê o recibo de inscrição do CAR (`POST /api/ler-recibo-car`). O PDF vai como corpo cru
+   * (`Content-Type: application/pdf`). Recusa antes de enviar o que passa de 5 MB ou não
+   * começa com `%PDF-`.
+   */
+  lerReciboCar(pdf: Uint8Array | ArrayBuffer): Promise<ReciboCarResponse> {
+    const bytes = pdf instanceof Uint8Array ? pdf : new Uint8Array(pdf);
+    if (!bytes.length) throw new Error('Informe o PDF do recibo.');
+    if (bytes.length > RECIBO_CAR_MAX_BYTES) throw new Error('O recibo passa de 5 MB.');
+    if (!PDF_MAGIC.every((b, i) => bytes[i] === b)) throw new Error('O arquivo não é um PDF.');
+    return this.send('POST', '/api/ler-recibo-car', {
+      raw: bytes,
+      rawContentType: 'application/pdf',
+      geo: 'padrao',
+    });
+  }
+
+  /**
+   * Imóvel no registro de imóveis (ONR) por identificador (`GET /api/consultar-onr-imovel`).
+   * `tipo`: cnm, sigef-certificacao, snci-certificacao, ccir, rip, sncr, nome-imovel ou car,
+   * com `valor`; ou `cns-matricula` com `cns` e `matricula`.
+   */
+  consultarOnrImovel(params: {
+    tipo: TipoBuscaOnr;
+    valor?: string;
+    cns?: string;
+    matricula?: string;
+  }): Promise<OnrImoveisResponse> {
+    if (!params.tipo) throw new Error('Informe o tipo da busca.');
+    if (params.tipo === 'cns-matricula') {
+      if (!params.cns?.trim() || !params.matricula?.trim()) throw new Error('Informe cns e matricula.');
+    } else if (!params.valor?.trim()) {
+      throw new Error('Informe o valor da busca.');
+    }
+    return this.geoGet('/api/consultar-onr-imovel', {
+      tipo: params.tipo,
+      valor: params.valor?.trim() || undefined,
+      cns: params.cns?.trim() || undefined,
+      matricula: params.matricula?.trim() || undefined,
+    });
+  }
+
+  /** Imóveis do ONR numa área (`GET /api/consultar-onr-entorno`): `lat` + `lng` (+ `raioM`) ou `bbox`. */
+  consultarOnrEntorno(params: {
+    lat?: number;
+    lng?: number;
+    raioM?: number;
+    bbox?: string;
+    camadas?: string;
+    geometriaPrecisa?: boolean;
+  }): Promise<OnrEntornoResponse> {
+    return this.geoGet('/api/consultar-onr-entorno', {
+      ...areaGeo(params),
+      camadas: params.camadas,
+      geometria_precisa: params.geometriaPrecisa || undefined,
+    });
+  }
+
+  /** Cartório (circunscrição) de um ponto (`GET /api/consultar-onr-circunscricao`). */
+  consultarOnrCircunscricao(params: { lat: number; lng: number }): Promise<CircunscricaoResponse> {
+    if (!Number.isFinite(params.lat) || !Number.isFinite(params.lng)) {
+      throw new Error('Informe lat e lng.');
+    }
+    return this.geoGet('/api/consultar-onr-circunscricao', { lat: params.lat, lng: params.lng });
+  }
+
+  private geoGet<T>(path: string, query: Record<string, QueryValue>): Promise<T> {
+    return this.send<T>('GET', path, { query, geo: 'padrao' });
+  }
+
   // ------------------------------------------------------------ Perfil
 
   /** Perfil consolidado do produtor rural (`GET /api/perfil-produtor`). */
@@ -733,7 +929,7 @@ export class FiscalAPI {
   }
 
   private async send<T>(method: Method, path: string, opts: RequestOptions = {}): Promise<T> {
-    const { query, body, form } = opts;
+    const { query, body, form, raw: rawBody } = opts;
     const url = this.baseUrl + path + encodeQuery(query);
     const headers: Record<string, string> = {
       'X-API-Key': this.apiKey,
@@ -743,8 +939,12 @@ export class FiscalAPI {
     };
     // multipart: o fetch põe o Content-Type com o boundary.
     if (body !== undefined && form === undefined) headers['Content-Type'] = 'application/json';
-    const payload = form ?? (body !== undefined ? JSON.stringify(body) : undefined);
-    const idempotent = method === 'GET' || opts.idempotent === true;
+    if (rawBody !== undefined) headers['Content-Type'] = opts.rawContentType ?? 'application/octet-stream';
+    const payload: FormData | string | Uint8Array | undefined =
+      form ?? rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined);
+    const geo = opts.geo;
+    // Rotas geo não repetem falha de rede: a chamada pode já ter sido cobrada.
+    const idempotent = geo === undefined && (method === 'GET' || opts.idempotent === true);
 
     for (let attempt = 0; ; attempt++) {
       const controller = new AbortController();
@@ -754,7 +954,7 @@ export class FiscalAPI {
         response = await this.fetchImpl(url, {
           method,
           headers,
-          body: payload,
+          body: payload as BodyInit | undefined,
           signal: controller.signal,
         });
       } catch (err) {
@@ -792,10 +992,19 @@ export class FiscalAPI {
       }
 
       const status = response.status;
-      const retryable =
-        (RETRYABLE_ANY_METHOD.has(status) && !limiteDoMes(text)) ||
-        (idempotent && RETRYABLE_IDEMPOTENT.has(status));
-      if (retryable && attempt < this.maxRetries) {
+      let retryable: boolean;
+      let limite = this.maxRetries;
+      if (geo !== undefined) {
+        retryable =
+          (RETRYABLE_ANY_METHOD.has(status) && !GEO_SEM_RETRY_429.test(codigoDoErro(text) ?? '')) ||
+          (status === 503 && geo !== 'demonstrativo');
+        if (status === 503) limite = Math.min(limite, GEO_MAX_RETRIES);
+      } else {
+        retryable =
+          (RETRYABLE_ANY_METHOD.has(status) && !limiteDoMes(text)) ||
+          (idempotent && RETRYABLE_IDEMPOTENT.has(status));
+      }
+      if (retryable && attempt < limite) {
         await sleep(backoff(attempt, response.headers.get('retry-after')));
         continue;
       }
@@ -842,6 +1051,30 @@ function encodeQuery(query?: Record<string, QueryValue>): string {
   }
   const s = sp.toString();
   return s ? `?${s}` : '';
+}
+
+function codigoCar(codigo: string): string {
+  const c = (codigo ?? '').trim();
+  if (!c) throw new Error('Informe o código do CAR.');
+  return c;
+}
+
+/** Área da busca (`lat`/`lng`/`raio_m` ou `bbox`): valida a combinação antes de gastar a chamada. */
+function areaGeo(p: {
+  codigo?: string;
+  lat?: number;
+  lng?: number;
+  raioM?: number;
+  bbox?: string;
+}): Record<string, QueryValue> {
+  const ponto = p.lat !== undefined || p.lng !== undefined;
+  const modos = [Boolean(p.codigo?.trim()), ponto, p.bbox !== undefined].filter(Boolean).length;
+  if (modos === 0) throw new Error('Informe codigo, lat e lng, ou bbox.');
+  if (modos > 1) throw new Error('Use um modo de busca só: codigo, lat e lng, ou bbox.');
+  if (ponto && (!Number.isFinite(p.lat) || !Number.isFinite(p.lng))) {
+    throw new Error('Informe lat e lng juntos.');
+  }
+  return { lat: p.lat, lng: p.lng, raio_m: p.raioM, bbox: p.bbox };
 }
 
 function lote<T>(chaves: T[]): T[] {
@@ -946,6 +1179,25 @@ function limiteDoMes(text: string): boolean {
   return text.includes('NFSE_HOMOLOG_LIMITE');
 }
 
+/** Código do erro: `error`, `title` ou `detail.title` (erros de entrada e de cobrança). */
+function codigoDoErro(text: string): string | undefined {
+  let body: unknown;
+  try {
+    body = text ? JSON.parse(text) : undefined;
+  } catch {
+    return undefined;
+  }
+  if (!body || typeof body !== 'object') return undefined;
+  const b = body as Record<string, unknown>;
+  for (const c of [b.error, b.title, b.code]) if (typeof c === 'string' && c) return c;
+  const d = b.detail;
+  if (d && typeof d === 'object' && !Array.isArray(d)) {
+    const t = (d as Record<string, unknown>).title ?? (d as Record<string, unknown>).code;
+    if (typeof t === 'string' && t) return t;
+  }
+  return undefined;
+}
+
 function backoff(attempt: number, retryAfter: string | null): number {
   if (retryAfter) {
     const s = Number(retryAfter);
@@ -986,6 +1238,7 @@ function errorFromResponse(status: number, text: string, headers: Headers): Fisc
     const b = body as Record<string, unknown>;
     const c = b.error ?? b.title;
     if (typeof c === 'string') code = c;
+    else code = codigoDoErro(text);
     const detail = b.message ?? b.detail;
     if (typeof detail === 'string' && detail) message = detail;
     else if (Array.isArray(detail) && detail.length)
