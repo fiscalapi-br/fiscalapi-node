@@ -192,3 +192,20 @@ test('erro expõe o código de detail.title', async () => {
   const { api } = simulado([erro(402, 'SALDO_INSUFICIENTE')]);
   await assert.rejects(api.consultarCarImovel({ codigo: CAR }), (e) => e.code === 'SALDO_INSUFICIENTE');
 });
+
+test('erro com detail {title, message}: a mensagem vem de detail.message', async () => {
+  const { api } = simulado([{ status: 402, body: { detail: { title: 'SALDO_INSUFICIENTE', message: 'Saldo insuficiente.' } } }]);
+  await assert.rejects(api.consultarCarImovel({ codigo: CAR }), (e) => e.message === 'Saldo insuficiente.');
+  // detail em texto continua como antes
+  const b = simulado([{ status: 400, body: { detail: 'Parâmetro inválido' } }]);
+  await assert.rejects(b.api.consultarCarImovel({ codigo: CAR }), (e) => e.message === 'Parâmetro inválido');
+});
+
+test('503 com Retry-After: 2 espera de fato ~2 s antes da nova tentativa', async () => {
+  const { api, chamadas } = simulado([erro(503, 'FONTE_OCUPADA', { headers: { 'retry-after': '2' } }), { status: 200, body: {} }]);
+  const t0 = Date.now();
+  await api.consultarCarImovel({ codigo: CAR });
+  const dt = Date.now() - t0;
+  assert.equal(chamadas.length, 2);
+  assert.ok(dt >= 1900 && dt < 3500, `esperou ${dt} ms`);
+});

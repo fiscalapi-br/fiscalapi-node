@@ -1241,7 +1241,10 @@ function errorFromResponse(status: number, text: string, headers: Headers): Fisc
     else code = codigoDoErro(text);
     const detail = b.message ?? b.detail;
     if (typeof detail === 'string' && detail) message = detail;
-    else if (Array.isArray(detail) && detail.length)
+    else if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+      const m = (detail as Record<string, unknown>).message;
+      if (typeof m === 'string' && m) message = m;
+    } else if (Array.isArray(detail) && detail.length)
       message = detail
         .map((d) =>
           d && typeof d === 'object' && 'msg' in d ? String((d as { msg: unknown }).msg) : String(d),
