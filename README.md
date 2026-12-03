@@ -113,6 +113,10 @@ for (const uf of resp.results) {
 const empresa = await api.consultarCnpj({ cnpj: '12345678000195' });
 console.log(empresa.result?.razao_social, empresa.result?.situacao_cadastral);
 
+// Regime tributário: "SIMPLES NACIONAL", "MEI", "LUCRO PRESUMIDO", "LUCRO REAL"...
+const regime = empresa.result?.enquadramento_tributario;
+console.log(regime?.irpj, regime?.ano_calendario, regime?.fonte);
+
 // Dado atual, sem cache (consome mais créditos):
 await api.consultarCnpj({ cnpj: '12345678000195', forceFresh: true });
 ```
