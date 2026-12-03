@@ -90,6 +90,20 @@ export interface CNPJResult {
   endereco?: Record<string, string>;
   qsa?: Array<Record<string, string>>;
   porte?: string;
+  /** Linhas da declaração anual da empresa à Receita (ECF), por ano. */
+  regime_tributario?: Array<{
+    ano: number;
+    forma_de_tributacao: string;
+    quantidade_de_escrituracoes: number | null;
+    cnpj_da_scp?: string | null;
+  }> | null;
+  /** Regime tributário: Simples/MEI pela base mensal da Receita; os demais pela última declaração anual (ECF). */
+  enquadramento_tributario?: {
+    irpj: string | null;
+    ano_calendario: number | null;
+    fonte: "base_mensal" | "ecf" | null;
+    produtor_rural_pf: boolean | null;
+  } | null;
   [extra: string]: unknown;
 }
 
