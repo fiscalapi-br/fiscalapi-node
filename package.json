@@ -1,7 +1,7 @@
 {
   "name": "fiscalapi-br",
-  "version": "0.8.0",
-  "description": "SDK da FiscalAPI (Brasil): Inscrição Estadual, CNPJ, certidões, NF-e, CT-e, Monitor de NF-e, emissão de NFS-e, DIFAL, SIGEF, CNIR e perfil do produtor rural.",
+  "version": "0.9.0",
+  "description": "SDK da FiscalAPI (Brasil): Inscrição Estadual, CNPJ, certidões, NF-e, CT-e, Monitor de NF-e, emissão de NFS-e, DIFAL, SIGEF, CNIR, perfil e triagem IBS/CBS do produtor rural.",
   "license": "MIT",
   "author": {
     "name": "FiscalAPI",
@@ -29,6 +29,7 @@
     "sigef",
     "cnir",
     "produtor-rural",
+    "ibs-cbs",
     "brasil"
   ],
   "type": "module",
@@ -62,7 +63,7 @@
     "build": "npm run clean && tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json && node -e \"require('fs').writeFileSync('dist/cjs/package.json', JSON.stringify({type:'commonjs'}))\"",
     "typecheck": "tsc -p tsconfig.esm.json --noEmit",
     "prepublishOnly": "npm run build",
-    "test": "npm run build && node --test test/monitor-nfe.test.mjs test/emissao-nfse.test.mjs test/geo.test.mjs"
+    "test": "npm run build && node --test test/monitor-nfe.test.mjs test/emissao-nfse.test.mjs test/geo.test.mjs test/triagem.test.mjs"
   },
   "devDependencies": {
     "typescript": "5.9.3"
