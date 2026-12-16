@@ -2,7 +2,7 @@
 
 As versões seguem [SemVer](https://semver.org/lang/pt-BR/). Cada tag `vX.Y.Z` publica o pacote no npm.
 
-## 0.9.0 (2026-12-21)
+## 0.9.0 (2026-12-16)
 
 - Triagem IBS/CBS do produtor rural: `triagemIbsCbsProdutor({ cpf, finalidade, nome?, declaracao? })` (`POST /api/triagem-ibs-cbs-produtor`, CPF no corpo).
 - Tipos `TriagemProdutorParams`, `DeclaracaoProdutor` e `TriagemProdutorResponse`.
