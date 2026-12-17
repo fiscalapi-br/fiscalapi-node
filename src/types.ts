@@ -205,6 +205,131 @@ export interface CteXmlResponse {
   creditos_cobrados: number;
 }
 
+// ------------------------------------------------ Triagem IBS/CBS do produtor rural
+
+/** Para que a triagem é feita. */
+export type FinalidadeTriagem = 'compra_de_produtor' | 'venda_de_insumo' | 'cadastro';
+
+/** Força do indício. */
+export type ForcaTriagem = 'forte' | 'moderado' | 'fraco' | 'nenhum';
+
+/** Condição do produtor perante o IBS/CBS. */
+export type CondicaoIbsCbs =
+  | 'contribuinte'
+  | 'nao_contribuinte'
+  | 'nao_contribuinte_nas_operacoes_de_integracao';
+
+/** Regime de IBS/CBS de uma empresa compatível. */
+export type RegimeIbsCbs = 'regular' | 'regular_futuro' | 'simples_das' | 'nao_consultado' | 'fora_do_simples';
+
+/**
+ * Declaração do produtor. Campo desconhecido é recusado (`422 PAYLOAD_INVALIDO`).
+ * Datas em `AAAA-MM-DD`; valores em reais (número ou texto, até 2 casas).
+ */
+export interface DeclaracaoProdutor {
+  /** Versão do modelo de declaração que o produtor assinou (texto livre, até 20 caracteres). */
+  modelo_versao: string;
+  /** Data em que o produtor assinou a declaração. Não pode estar no futuro. */
+  data: string;
+  /** Ano-calendário declarado (2026 em diante). A declaração vale até 31/12 desse ano. */
+  ano: number;
+  /** Pediu a opção pelo regime regular do IBS e da CBS (LC 214/2025, art. 165). */
+  optou: boolean;
+  /** Data do pedido de opção. A opção vale do 1º dia do mês seguinte. */
+  data_pedido_opcao?: string | null;
+  /** A receita de 2024 foi igual ou maior que R$ 3,6 milhões. */
+  receita_2024_acima_do_limite: boolean;
+  /**
+   * Receita do ano até a data, em reais: todas as inscrições estaduais e as empresas
+   * agropecuárias de que é sócio, sem integração, bens usados na produção e terra nua.
+   */
+  acumulado_ano: number | string;
+  /** Início da atividade, se no ano: o limite fica proporcional aos meses. */
+  inicio_atividade?: string | null;
+  /** Tem contrato de integração com agroindústria. */
+  integracao: boolean;
+  /** CNPJs (ou raízes de 8 dígitos) das empresas agropecuárias somadas na receita (até 100). */
+  cnpjs_declarados?: string[];
+  /** Tem CNPJ de produtor rural pessoa física. */
+  tem_cnpj_pf: boolean;
+  /** 1º dia do mês em que a receita do ano passou de 120% do limite. */
+  mes_do_excesso?: string | null;
+  /** Receita do ano anterior. Exigida a partir de 2027. */
+  acumulado_ano_anterior?: number | string | null;
+  /** 1º dia do mês em que a receita do ano anterior passou de 120% do limite. */
+  mes_do_excesso_anterior?: string | null;
+}
+
+/** Corpo de `triagemIbsCbsProdutor`. */
+export interface TriagemProdutorParams {
+  /** CPF do produtor (pontuação é aceita). Vai no corpo, nunca na URL. */
+  cpf: string;
+  /** Nome do produtor. Opcional: só confirma o nome da inscrição estadual. */
+  nome?: string;
+  finalidade: FinalidadeTriagem;
+  /** Com a declaração, o nível 1 confirma a condição e a data de efeito. */
+  declaracao?: DeclaracaoProdutor;
+}
+
+export interface MotivoTriagem {
+  codigo: string;
+  texto: string;
+  base_legal: string;
+  forca: ForcaTriagem;
+  data_referencia: string;
+  consultado_em: string;
+}
+
+export interface PendenciaTriagem {
+  codigo: string;
+  /** Perguntas a fazer ao produtor. */
+  perguntas: string[];
+}
+
+export interface InscricaoTriagem {
+  uf: string;
+  inscricao_estadual: string;
+  situacao: 'ativa' | 'inativa';
+  inicio_atividade: string | null;
+}
+
+export interface EmpresaCompativelTriagem {
+  cnpj: string;
+  razao_social: string;
+  situacao: string;
+  regime_ibs_cbs: RegimeIbsCbs | null;
+  regime_ibs_cbs_desde: string | null;
+}
+
+export interface TriagemProdutorResponse {
+  /** 1 a 4. */
+  nivel: 1 | 2 | 3 | 4;
+  nivel_codigo:
+    | 'confirmado_pelo_produtor'
+    | 'indicios_de_contribuinte'
+    | 'indicios_de_nao_contribuinte'
+    | 'sem_indicios_suficientes';
+  /** Condição apurada (só no nível 1); pode começar no futuro. */
+  condicao: CondicaoIbsCbs | null;
+  condicao_desde: string | null;
+  /** Condição que vale no dia da triagem (só no nível 1). */
+  condicao_vigente: CondicaoIbsCbs | null;
+  forca: ForcaTriagem;
+  motivos: MotivoTriagem[];
+  pendencias: PendenciaTriagem[];
+  /** Quando vale fazer a triagem de novo. */
+  reverificar_em: string;
+  /** "Triagem com evidência datada. Não substitui o cadastro oficial." */
+  aviso: string;
+  /** Identificador do conjunto de evidências, para guardar com a decisão. */
+  evidencia_id: string;
+  consultado_em: string;
+  inscricoes: InscricaoTriagem[];
+  /** Empresas agropecuárias compatíveis com o produtor, as que entram na soma da receita. */
+  empresas_compativeis: EmpresaCompativelTriagem[];
+  cnpj_produtor_pf_compativel: string[];
+}
+
 /** UFs de destino atendidas pelo DIFAL de saída. */
 export type UfDifal = 'AC' | 'AP' | 'DF' | 'GO' | 'MS' | 'MT' | 'RR' | 'RS' | 'SC' | 'SE';
 

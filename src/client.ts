@@ -53,6 +53,8 @@ import type {
   SigefParcelaResponse,
   SigefResponse,
   SimplesNacionalResponse,
+  TriagemProdutorParams,
+  TriagemProdutorResponse,
   StatusMonitorNfe,
   TesteWebhookEnfileirado,
   UfDifal,
@@ -77,6 +79,10 @@ export const RECIBO_CAR_MAX_BYTES = 5 * 1024 * 1024;
 const GEO_MAX_RETRIES = 1;
 /** 429 que repetir não resolve: teto diário e limite de consultas simultâneas. */
 const GEO_SEM_RETRY_429 = /^(LIMITE_DIARIO_|CONSULTAS_SIMULTANEAS$)/;
+/** 429 da triagem que repetir não resolve: teto diário e triagens simultâneas. */
+const TRIAGEM_SEM_RETRY_429 = /^(LIMITE_DIARIO_TRIAGEM|TRIAGENS_SIMULTANEAS)$/;
+/** Finalidades aceitas pela triagem IBS/CBS do produtor. */
+const FINALIDADES_TRIAGEM = new Set(['compra_de_produtor', 'venda_de_insumo', 'cadastro']);
 
 export interface FiscalAPIOptions {
   /** Chave de API. Se omitida, lê `FISCALAPI_API_KEY` do ambiente (Node). */
@@ -126,6 +132,8 @@ interface RequestOptions {
   binary?: boolean;
   /** Repete em 5xx e falha de rede (GET sempre; POST só com chave de idempotência). */
   idempotent?: boolean;
+  /** Códigos de `429` que não são repetidos nesta rota. */
+  sem429?: RegExp;
 }
 
 /** Até 1.000 chaves por chamada no Monitor de NF-e. */
@@ -906,6 +914,35 @@ export class FiscalAPI {
     return this.send<T>('GET', path, { query, geo: 'padrao' });
   }
 
+  // ------------------------------------------- Triagem IBS/CBS do produtor
+
+  /**
+   * Triagem IBS/CBS do produtor rural pelo CPF (`POST /api/triagem-ibs-cbs-produtor`).
+   * O CPF vai no corpo JSON, nunca na URL. Devolve o nível de indício (1 a 4) com
+   * motivos datados, base legal, perguntas a fazer ao produtor e quando reverificar.
+   * Com `declaracao`, o nível 1 confirma a condição e a data de efeito.
+   * Triagem com evidência datada: não substitui o cadastro oficial.
+   *
+   * Cobra 20 créditos, mais 1 por empresa do produtor conferida no Simples (até 3).
+   * Pode levar até 90 s. Não é repetida em 5xx nem em falha de rede; o `429` de
+   * `LIMITE_DIARIO_TRIAGEM` e `TRIAGENS_SIMULTANEAS` também não.
+   */
+  triagemIbsCbsProdutor(params: TriagemProdutorParams): Promise<TriagemProdutorResponse> {
+    const cpf = (params.cpf ?? '').replace(/\D/g, '');
+    if (!cpf) throw new Error('Informe o CPF.');
+    if (!FINALIDADES_TRIAGEM.has(params.finalidade)) {
+      throw new Error('Informe a finalidade: compra_de_produtor, venda_de_insumo ou cadastro.');
+    }
+    const corpo: Record<string, unknown> = { cpf, finalidade: params.finalidade };
+    const nome = params.nome?.trim();
+    if (nome) corpo.nome = nome;
+    if (params.declaracao !== undefined) corpo.declaracao = params.declaracao;
+    return this.send('POST', '/api/triagem-ibs-cbs-produtor', {
+      body: corpo,
+      sem429: TRIAGEM_SEM_RETRY_429,
+    });
+  }
+
   // ------------------------------------------------------------ Perfil
 
   /** Perfil consolidado do produtor rural (`GET /api/perfil-produtor`). */
@@ -1001,7 +1038,9 @@ export class FiscalAPI {
         if (status === 503) limite = Math.min(limite, GEO_MAX_RETRIES);
       } else {
         retryable =
-          (RETRYABLE_ANY_METHOD.has(status) && !limiteDoMes(text)) ||
+          (RETRYABLE_ANY_METHOD.has(status) &&
+            !limiteDoMes(text) &&
+            !(opts.sem429?.test(codigoDoErro(text) ?? '') ?? false)) ||
           (idempotent && RETRYABLE_IDEMPOTENT.has(status));
       }
       if (retryable && attempt < limite) {
